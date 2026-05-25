@@ -224,11 +224,15 @@ const AIChatFolders = (() => {
     }
 
     chatItemHTML(chat) {
-      const url = chat.url || this.getChatUrl(chat);
+      let url = chat.url || this.getChatUrl(chat);
+      // 只允许 https:// 或 / 开头的合法 URL
+      if (!/^(https:\/\/|\/)/.test(url)) {
+        url = this.getChatUrl(chat);
+      }
       const title = chat.title || '未命名对话';
       return `
         <div class="af-chat-item">
-          <a href="${url}" target="_blank" title="${this.escape(title)}">${this.escape(title)}</a>
+          <a href="${url.replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer" title="${this.escape(title)}">${this.escape(title)}</a>
           <button class="af-delete-chat" data-chat-id="${chat.id}" title="删除记录">🗑️</button>
           <button class="af-move-chat" data-chat-id="${chat.id}" title="移动到...">📂</button>
         </div>`;
