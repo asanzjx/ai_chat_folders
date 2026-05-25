@@ -1,9 +1,8 @@
 (async function() {
   if (document.getElementById('ai-chat-folders-deepseek')) return;
 
-  let hasScrolledToLoad = false;  // 标记是否已完成首次滚动加载
+  let hasScrolledToLoad = false;
 
-  // 查找可滚动的侧边栏容器
   function findScrollContainer() {
     const candidates = document.querySelectorAll('[class*="sidebar"], [class*="side"], [class*="list"]');
     for (const el of candidates) {
@@ -26,46 +25,42 @@
     return document.documentElement;
   }
 
-  // 模拟滚动加载所有对话，并恢复原位
   async function scrollToLoadAll(container, maxScrolls = 30) {
     if (!container) return;
-    const originalScrollTop = container.scrollTop; // 记录原始位置
-
+    const originalScrollTop = container.scrollTop;
     let prevCount = 0;
     for (let i = 0; i < maxScrolls; i++) {
       container.scrollTo(0, container.scrollHeight);
-      // 派发一次滚轮事件，帮助触发虚拟滚动（但降低频率）
       container.dispatchEvent(new WheelEvent('wheel', { deltaY: 300, bubbles: true }));
       await new Promise(r => setTimeout(r, 500));
-
       const links = container.querySelectorAll('a[href*="/a/chat/s/"]');
-      if (links.length === prevCount && i > 3) break; // 连续多次无新增则停止
+      if (links.length === prevCount && i > 3) break;
       prevCount = links.length;
     }
-
-    // 恢复原始滚动位置
     container.scrollTo(0, originalScrollTop);
   }
 
   const adapter = {
     async getConversations() {
-      // 仅在首次调用时滚动加载全部对话
       if (!hasScrolledToLoad) {
         const container = findScrollContainer();
         if (container && container !== document.documentElement) {
           await scrollToLoadAll(container);
         }
         hasScrolledToLoad = true;
-        // 稍等渲染
         await new Promise(r => setTimeout(r, 300));
       }
 
-      // 抓取所有对话链接
       const links = document.querySelectorAll('a[href*="/a/chat/s/"]');
       const conversations = [];
       const seen = new Set();
 
       for (const a of links) {
+        // 过滤隐藏元素
+        if (a.offsetParent === null) continue;
+        const style = window.getComputedStyle(a);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+
         const href = a.getAttribute('href');
         if (!href) continue;
         const match = href.match(/\/a\/chat\/s\/([a-zA-Z0-9-]+)/);
@@ -82,7 +77,7 @@
           url: href
         });
       }
-      console.log(`[AIChatFolders-DeepSeek] 获取到 ${conversations.length} 个对话`);
+      // console.log(`[AIChatFolders-DeepSeek] 获取到 ${conversations.length} 个对话`);
       return conversations;
     },
 
@@ -100,5 +95,13 @@
   setTimeout(async () => {
     const ui = new AIChatFolders.SidebarUI('deepseek', adapter);
     await ui.init();
+
+    // 页面可见性变化时重新滚动加载并同步（用户切回标签页时触发）
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        hasScrolledToLoad = false; // 允许下次 getConversations 重新滚动加载
+        ui.refreshConversations();
+      }
+    });
   }, 2000);
 })();

@@ -55,8 +55,15 @@ const AIChatFolders = (() => {
     async upsertChat(data) {
       const chats = await this.getChats();
       const idx = chats.findIndex(c => c.id === data.id);
-      if (idx >= 0) chats[idx] = { ...chats[idx], ...data };
-      else chats.push(data);
+      if (idx >= 0) {
+        // 禁止用"未命名对话"覆盖已有有效标题
+        if (data.title === '未命名对话' && chats[idx].title && chats[idx].title !== '未命名对话') {
+          data = { ...data, title: chats[idx].title };
+        }
+        chats[idx] = { ...chats[idx], ...data };
+      } else {
+        chats.push(data);
+      }
       await this.saveChats(chats);
     },
     async deleteChat(chatId) {
@@ -335,8 +342,47 @@ const AIChatFolders = (() => {
       if (!this.checkContext()) return;
       try {
         const convs = await this.adapter.getConversations();
+        const currentIds = new Set(convs.map(c => c.id));
         for (const c of convs) {
           await Storage.upsertChat({ id: c.id, title: c.title, platform: c.platform, url: c.url });
+        }
+        // 处理待定分配：新建对话时平台可能延迟分配 ID（如豆包），在此补分配
+        if (this._pendingAssignment) {
+          const { folderId, startTime, beforeIds } = this._pendingAssignment;
+          const allStored = await Storage.getChats();
+          const fresh = allStored.filter(c => c.platform === this.platform && !beforeIds.has(c.id));
+          for (const chat of fresh) {
+            await Storage.moveChatToFolder(chat.id, folderId);
+          }
+          if (fresh.length > 0 || Date.now() - startTime > 30000) {
+            this._pendingAssignment = null;
+          }
+        }
+        // 同步删除：移除平台已不存在的对话记录
+        // 动态安全阈值：追踪上次 DOM 数量，仅当突然暴跌（>30%）时跳过，防止虚拟列表误删
+        const allChats = await Storage.getChats();
+        const platformChats = allChats.filter(c => c.platform === this.platform);
+        const storedCount = platformChats.length;
+        const domCount = currentIds.size;
+        const prevDom = this._prevDomCount || domCount;
+        this._prevDomCount = domCount;
+        const domDropped = prevDom > 0 && domCount < prevDom * 0.7; // 比上次暴跌超过30%
+        const coverageLow = storedCount > 0 && domCount < storedCount * 0.3; // 覆盖率低于30%
+
+        if (!domDropped && !coverageLow) {
+          const removedIds = [];
+          for (const chat of platformChats) {
+            if (!currentIds.has(chat.id)) {
+              removedIds.push(chat.id);
+            }
+          }
+          if (removedIds.length > 0 && removedIds.length <= Math.max(storedCount * 0.3, 2)) {
+            for (const id of removedIds) {
+              await Storage.deleteChat(id);
+            }
+          } else if (removedIds.length > Math.max(storedCount * 0.3, 2)) {
+            console.warn(`[AIChatFolders] 同步删除已跳过：待删除 ${removedIds.length} 个超过安全阈值`);
+          }
         }
         this.chats = await Storage.getChats();
         this.renderFolderList();
@@ -380,9 +426,8 @@ const AIChatFolders = (() => {
       if (folderId === undefined) return;
       const beforeIds = new Set(this.chats.filter(c => c.platform === this.platform).map(c => c.id));
       this.adapter.createNewConversation();
-      const newChat = await this.waitForNewChat(beforeIds, 5000);
+      const newChat = await this.waitForNewChat(beforeIds, 5000, folderId);
       if (newChat) {
-        await Storage.moveChatToFolder(newChat.id, folderId);
         this.chats = await Storage.getChats();
         this.renderFolderList();
       } else {
@@ -393,6 +438,9 @@ const AIChatFolders = (() => {
           await Storage.moveChatToFolder(latest.id, folderId);
           this.chats = await Storage.getChats();
           this.renderFolderList();
+        } else {
+          // 仍未找到新对话（如豆包尚未分配 ID），存储待定分配由后续自动刷新处理
+          this._pendingAssignment = { folderId, startTime: Date.now(), beforeIds };
         }
       }
     }
@@ -439,18 +487,26 @@ const AIChatFolders = (() => {
       });
     }
 
-    async waitForNewChat(beforeIds, timeout) {
+    async waitForNewChat(beforeIds, timeout, folderId) {
       const start = Date.now();
       while (Date.now() - start < timeout) {
         const chats = await Storage.getChats();
         const newChats = chats.filter(c => c.platform === this.platform && !beforeIds.has(c.id));
-        if (newChats.length > 0) return newChats[0];
+        if (newChats.length > 0) {
+          // 确保已有记录的 folderId 正确
+          const chat = newChats[0];
+          if (folderId !== undefined && chat.folderId !== folderId) {
+            await Storage.moveChatToFolder(chat.id, folderId);
+            chat.folderId = folderId;
+          }
+          return chat;
+        }
         try {
           const convs = await this.adapter.getConversations();
           for (const c of convs) {
             if (!beforeIds.has(c.id)) {
-              await Storage.upsertChat(c);
-              return c;
+              await Storage.upsertChat({ ...c, folderId });
+              return { ...c, folderId };
             }
           }
         } catch (e) {}
